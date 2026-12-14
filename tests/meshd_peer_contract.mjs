@@ -100,7 +100,21 @@ try {
   });
   assert.equal(unlisted.status, 502); assert.deepEqual(unlisted.body, {error:'delivery_unknown'});
   assert.equal(calls, beforeDeniedInbound, 'unlisted authenticated sender must not reach service');
-  console.log('PASS verified sender, spoofed body, unlisted inbound denial, unavailable distinction, restart');
+  await stop(receiver);
+  await writeFile(draft, JSON.stringify({domain_id:'local-test',version:2,issued_at_hlc:{physical_ms:2,logical:0},nodes:nodes.slice(1)}));
+  const updatedRoster = join(root, 'updated-roster');
+  await writeFile(updatedRoster, roster('sign', draft, '--key', join(root, 'signing-key')));
+  receiver = await start(1, updatedRoster);
+  const beforeRevoked = calls;
+  const revoked = await send(nodes[1].node_id, {}, 'revoked');
+  assert.equal(revoked.status, 502); assert.deepEqual(revoked.body, {error:'delivery_unknown'});
+  assert.equal(calls, beforeRevoked, 'removed sender must not reach service after receiver restart');
+  const replacement = await httpJson(join(dirs[2], 'core.sock'), 'POST', '/v1/send', {
+    peer:nodes[1].node_id, service:'echo', task_id:'replacement', body:{peer:nodes[0].node_id},
+  });
+  assert.equal(replacement.status, 200);
+  assert.equal(replacement.body.peer, nodes[2].node_id, 'replacement is a distinct authenticated identity');
+  console.log('PASS verified sender, spoofed body, unlisted denial, unavailable, restart, roster removal and distinct replacement key');
 } finally {
   await Promise.all(processes.map(stop));
   app.close();

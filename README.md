@@ -44,7 +44,9 @@ It checks the named request via that relay, authenticated sender, duplicate
 coalescing and request-key collision. It does not prove discovery without
 relay hints, relay failover, public internet traversal or production behavior.
 
-Roster updates require restarting the daemon; immediate revocation, key
+Roster updates require restarting the daemon; the fixture verifies that a
+removed sender is rejected after the receiving daemon restarts with a newer
+signed roster. Immediate revocation, key
 rotation, discovery without direct hints, relay failover, non-Linux platforms,
 and production deployment are not yet verified here. Do not rely on any of
 those as enforced capabilities. Existing products and their URL/TLS/OAuth
