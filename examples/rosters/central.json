@@ -1,0 +1,39 @@
+{
+  "domain_id": "fleet",
+  "version": 1,
+  "issued_at_hlc": {
+    "physical_ms": 0,
+    "logical": 0
+  },
+  "nodes": [
+    {
+      "name": "hub",
+      "node_id": "<hub>",
+      "priority": 0,
+      "roles": [
+        "candidate"
+      ]
+    },
+    {
+      "name": "backup",
+      "node_id": "<backup>",
+      "priority": 1,
+      "roles": [
+        "candidate"
+      ]
+    },
+    {
+      "name": "client",
+      "node_id": "<client>",
+      "priority": 2,
+      "roles": [
+        "candidate"
+      ]
+    }
+  ],
+  "relays": [],
+  "ordered_roles": [
+    "coordinator",
+    "scheduler"
+  ]
+}

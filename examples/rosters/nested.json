@@ -1,0 +1,74 @@
+{
+  "parent": {
+    "domain_id": "fleet",
+    "version": 1,
+    "issued_at_hlc": {
+      "physical_ms": 0,
+      "logical": 0
+    },
+    "nodes": [
+      {
+        "name": "parent-a",
+        "node_id": "<parent-a>",
+        "priority": 0,
+        "roles": [
+          "candidate"
+        ]
+      },
+      {
+        "name": "parent-b",
+        "node_id": "<parent-b>",
+        "priority": 1,
+        "roles": [
+          "candidate"
+        ]
+      },
+      {
+        "name": "child-a",
+        "node_id": "<child-a>",
+        "priority": 0,
+        "roles": [
+          "leaf"
+        ],
+        "child_domain_id": "home"
+      },
+      {
+        "name": "child-b",
+        "node_id": "<child-b>",
+        "priority": 0,
+        "roles": [
+          "leaf"
+        ],
+        "child_domain_id": "home"
+      }
+    ],
+    "relays": []
+  },
+  "child": {
+    "domain_id": "home",
+    "version": 1,
+    "issued_at_hlc": {
+      "physical_ms": 0,
+      "logical": 0
+    },
+    "nodes": [
+      {
+        "name": "child-a",
+        "node_id": "<child-a>",
+        "priority": 0,
+        "roles": [
+          "candidate"
+        ]
+      },
+      {
+        "name": "child-b",
+        "node_id": "<child-b>",
+        "priority": 1,
+        "roles": [
+          "candidate"
+        ]
+      }
+    ],
+    "relays": []
+  }
+}

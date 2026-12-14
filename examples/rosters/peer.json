@@ -1,0 +1,42 @@
+{
+  "domain_id": "fleet",
+  "version": 1,
+  "issued_at_hlc": {
+    "physical_ms": 0,
+    "logical": 0
+  },
+  "nodes": [
+    {
+      "name": "a",
+      "node_id": "<a>",
+      "priority": 0,
+      "roles": [
+        "candidate"
+      ]
+    },
+    {
+      "name": "b",
+      "node_id": "<b>",
+      "priority": 0,
+      "roles": [
+        "candidate"
+      ]
+    },
+    {
+      "name": "c",
+      "node_id": "<c>",
+      "priority": 0,
+      "roles": [
+        "candidate"
+      ]
+    }
+  ],
+  "relays": [],
+  "owner_policy": {
+    "roles": [
+      "coordinator",
+      "scheduler"
+    ],
+    "quality_fraction": 0
+  }
+}
