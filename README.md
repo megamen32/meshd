@@ -16,7 +16,8 @@ the new daemon is a network-only extraction, not a complete replacement.
 ## Scope and known gaps
 
 The candidate local API is documented in
-[the mesh-core peer contract](https://github.com/megamen32/mesh-core/blob/1c45842/docs/MESHD_PEER_CONTRACT_V1.md).
+[the peer contract](docs/PEER_CONTRACT_V1.md); the complete Russian design is
+[MESHD_SPEC_V1.md in mesh-core](https://github.com/megamen32/mesh-core/blob/1171d4d/docs/MESHD_SPEC_V1.md).
 Being listed in a signed roster is not application authorization. GPTAdmin
 and other applications own pairing, Hub identity and access policy. A lost
 response has an unknown outcome and is not automatically replayed.
@@ -44,10 +45,9 @@ It checks the named request via that relay, authenticated sender, duplicate
 coalescing and request-key collision. It does not prove discovery without
 relay hints, relay failover, public internet traversal or production behavior.
 
-Roster updates require restarting the daemon; the fixture verifies that a
-removed sender is rejected after the receiving daemon restarts with a newer
-signed roster. Immediate revocation, key
-rotation, discovery without direct hints, relay failover, non-Linux platforms,
-and production deployment are not yet verified here. Do not rely on any of
-those as enforced capabilities. Existing products and their URL/TLS/OAuth
+An explicit local signed-roster reload applies membership without a daemon
+restart; see the peer contract for acknowledgement and in-flight semantics.
+Automatic propagation, active connection closure, key rotation, discovery
+without direct hints, relay failover, non-Linux platforms and production
+deployment are not yet verified here. Existing products and their URL/TLS/OAuth
 paths remain unchanged.

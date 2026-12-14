@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, writeFile, rm} from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import {tmpdir} from 'node:os';
@@ -37,11 +37,15 @@ const waitReady = async socket => {
   throw new Error('daemon not ready');
 };
 let calls = 0;
+let releaseHeld, notifyHeld;
+const heldEntered = new Promise(resolve => { notifyHeld = resolve; });
+const heldRelease = new Promise(resolve => { releaseHeld = resolve; });
 const app = net.createServer({allowHalfOpen:true}, socket => {
   let data = '';
   socket.on('data', chunk => data += chunk);
-  socket.on('end', () => {
+  socket.on('end', async () => {
     const request = JSON.parse(data); calls++;
+    if (request.body?.hold) { notifyHeld(); await heldRelease; }
     socket.end(JSON.stringify(request));
   });
 });
@@ -100,21 +104,43 @@ try {
   });
   assert.equal(unlisted.status, 502); assert.deepEqual(unlisted.body, {error:'delivery_unknown'});
   assert.equal(calls, beforeDeniedInbound, 'unlisted authenticated sender must not reach service');
-  await stop(receiver);
+  const originalRoster = await readFile(signed, 'utf8');
   await writeFile(draft, JSON.stringify({domain_id:'local-test',version:2,issued_at_hlc:{physical_ms:2,logical:0},nodes:nodes.slice(1)}));
-  const updatedRoster = join(root, 'updated-roster');
-  await writeFile(updatedRoster, roster('sign', draft, '--key', join(root, 'signing-key')));
-  receiver = await start(1, updatedRoster);
+  await writeFile(signed, roster('sign', draft, '--key', join(root, 'unknown.key')));
+  const invalid = await httpJson(join(dirs[1], 'core.sock'), 'POST', '/v1/roster/reload', {});
+  assert.equal(invalid.status, 409); assert.deepEqual(invalid.body, {error:'roster_rejected'});
+  assert.equal((await send(nodes[1].node_id, {}, 'before-valid-reload')).status, 200);
+  const inFlight = send(nodes[1].node_id, {hold:true}, 'in-flight');
+  await heldEntered;
+  await writeFile(signed, roster('sign', draft, '--key', join(root, 'signing-key')));
+  let reloaded = false;
+  const reloadPromise = httpJson(join(dirs[1], 'core.sock'), 'POST', '/v1/roster/reload', {}).then(result => { reloaded = true; return result; });
+  await sleep(150);
+  assert.equal(reloaded, false, 'reload must wait for an in-flight call to complete');
+  releaseHeld();
+  assert.equal((await inFlight).status, 200);
+  const reload = await reloadPromise;
+  assert.equal(reload.status, 200); assert.equal(reload.body.roster_version, 2);
   const beforeRevoked = calls;
   const revoked = await send(nodes[1].node_id, {}, 'revoked');
   assert.equal(revoked.status, 502); assert.deepEqual(revoked.body, {error:'delivery_unknown'});
-  assert.equal(calls, beforeRevoked, 'removed sender must not reach service after receiver restart');
+  assert.equal(calls, beforeRevoked, 'removed sender must not reach service after reload without restart');
   const replacement = await httpJson(join(dirs[2], 'core.sock'), 'POST', '/v1/send', {
     peer:nodes[1].node_id, service:'echo', task_id:'replacement', body:{peer:nodes[0].node_id},
   });
   assert.equal(replacement.status, 200);
   assert.equal(replacement.body.peer, nodes[2].node_id, 'replacement is a distinct authenticated identity');
-  console.log('PASS verified sender, spoofed body, unlisted denial, unavailable, restart, roster removal and distinct replacement key');
+  await writeFile(signed, originalRoster);
+  const rollback = await httpJson(join(dirs[1], 'core.sock'), 'POST', '/v1/roster/reload', {});
+  assert.equal(rollback.status, 409); assert.deepEqual(rollback.body, {error:'roster_rejected'});
+  assert.equal((await send(nodes[1].node_id, {}, 'revoked-after-rollback')).status, 502);
+  await writeFile(signed, roster('sign', draft, '--key', join(root, 'signing-key')));
+  await stop(receiver);
+  receiver = await start(1, signed);
+  const afterRestart = await send(nodes[1].node_id, {}, 'revoked-after-restart');
+  assert.equal(afterRestart.status, 502);
+  assert.equal(calls, beforeRevoked + 1, 'revocation remains in force after restart');
+  console.log('PASS verified sender, denial, unavailable, signed live revocation, replacement identity and restart');
 } finally {
   await Promise.all(processes.map(stop));
   app.close();

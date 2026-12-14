@@ -4,15 +4,15 @@ mod named_service;
 
 use anyhow::{bail, ensure, Context, Result};
 use iroh::{
-    endpoint::presets, Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey,
-    Watcher,
+    endpoint::presets, Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl,
+    SecretKey, Watcher,
 };
 use mesh_core::roster::{public_key, Cache, SignedRoster};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::Write,
     net::SocketAddr,
@@ -24,7 +24,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::Semaphore,
+    sync::{RwLock, Semaphore},
     time::timeout,
 };
 
@@ -56,6 +56,12 @@ struct SendRequest {
 
 struct State {
     endpoint: Endpoint,
+    view: RwLock<View>,
+    cache: Cache,
+    roster_file: PathBuf,
+}
+
+struct View {
     peers: BTreeMap<EndpointId, EndpointAddr>,
     roster: mesh_core::roster::Roster,
 }
@@ -92,28 +98,13 @@ fn load_key(path: &Path) -> Result<SecretKey> {
 }
 
 async fn setup(config: &Config) -> Result<(Arc<State>, Arc<named_service::Services>)> {
-    let roster = Cache {
+    let cache = Cache {
         path: config.roster_cache.clone(),
         key: public_key(&config.domain_pubkey)?,
-    }
-    .startup(Some(&config.roster_file))?;
+    };
+    let roster = cache.startup(Some(&config.roster_file))?;
     let key = load_key(&config.key_path)?;
-    let mut peers = BTreeMap::new();
-    for node in &roster.nodes {
-        let id: EndpointId = node.node_id.parse()?;
-        let mut addr = EndpointAddr::new(id);
-        for ip in &node.addrs_hint {
-            addr = addr.with_ip_addr(*ip);
-        }
-        if let Some(relay) = &node.relay_url {
-            addr = addr.with_relay_url(relay.parse::<RelayUrl>()?);
-        }
-        ensure!(peers.insert(id, addr).is_none(), "duplicate peer identity");
-    }
-    ensure!(
-        peers.contains_key(&key.public()),
-        "local identity not in roster"
-    );
+    let peers = peer_map(&roster, key.public())?;
     let relays: Vec<RelayUrl> = roster
         .relays
         .iter()
@@ -139,19 +130,36 @@ async fn setup(config: &Config) -> Result<(Arc<State>, Arc<named_service::Servic
         .alpns(vec![ALPN.to_vec()])
         .bind()
         .await?;
-    let allowed: BTreeSet<_> = peers.keys().copied().collect();
-    let services = Arc::new(named_service::Services::new(
-        config.services.clone(),
-        allowed,
-    ));
+    let services = Arc::new(named_service::Services::new(config.services.clone()));
     Ok((
         Arc::new(State {
             endpoint,
-            peers,
-            roster,
+            view: RwLock::new(View { peers, roster }),
+            cache,
+            roster_file: config.roster_file.clone(),
         }),
         services,
     ))
+}
+
+fn peer_map(
+    roster: &mesh_core::roster::Roster,
+    own_id: EndpointId,
+) -> Result<BTreeMap<EndpointId, EndpointAddr>> {
+    let mut peers = BTreeMap::new();
+    for node in &roster.nodes {
+        let id: EndpointId = node.node_id.parse()?;
+        let mut addr = EndpointAddr::new(id);
+        for ip in &node.addrs_hint {
+            addr = addr.with_ip_addr(*ip);
+        }
+        if let Some(relay) = &node.relay_url {
+            addr = addr.with_relay_url(relay.parse::<RelayUrl>()?);
+        }
+        ensure!(peers.insert(id, addr).is_none(), "duplicate peer identity");
+    }
+    ensure!(peers.contains_key(&own_id), "local identity not in roster");
+    Ok(peers)
 }
 
 async fn receive(state: Arc<State>, services: Arc<named_service::Services>) {
@@ -162,6 +170,7 @@ async fn receive(state: Arc<State>, services: Arc<named_service::Services>) {
             continue;
         };
         let services = services.clone();
+        let state = state.clone();
         let streams = streams.clone();
         tokio::spawn(async move {
             let _connection_permit = connection_permit;
@@ -171,6 +180,7 @@ async fn receive(state: Arc<State>, services: Arc<named_service::Services>) {
                     continue;
                 };
                 let services = services.clone();
+                let state = state.clone();
                 let peer = conn.remote_id();
                 tokio::spawn(async move {
                     let _stream_permit = stream_permit;
@@ -178,6 +188,8 @@ async fn receive(state: Arc<State>, services: Arc<named_service::Services>) {
                         let kind = recv.read_u8().await?;
                         ensure!(kind == RPC, "unsupported frame");
                         let input = recv.read_to_end(named_service::LIMIT).await?;
+                        let view = state.view.read().await;
+                        ensure!(view.peers.contains_key(&peer), "unlisted RPC caller");
                         let reply = services.call(peer, &input).await?;
                         send.write_all(&reply).await?;
                         send.finish()?;
@@ -190,7 +202,7 @@ async fn receive(state: Arc<State>, services: Arc<named_service::Services>) {
     }
 }
 
-async fn send(state: &State, input: SendRequest) -> Result<Value> {
+async fn send(state: &State, address: EndpointAddr, input: SendRequest) -> Result<Value> {
     let mut request = input.request;
     if request.task_id.is_empty() {
         request.task_id = format!(
@@ -200,11 +212,6 @@ async fn send(state: &State, input: SendRequest) -> Result<Value> {
     }
     let bytes = serde_json::to_vec(&request)?;
     ensure!(bytes.len() <= named_service::LIMIT, "request too large");
-    let address = state
-        .peers
-        .get(&input.peer)
-        .context("unknown peer")?
-        .clone();
     timeout(named_service::DEADLINE, async {
         let conn = state.endpoint.connect(address, ALPN).await?;
         let (mut tx, mut rx) = conn.open_bi().await?;
@@ -262,18 +269,19 @@ async fn handle(mut stream: UnixStream, owner: u32, state: Arc<State>) -> Result
     }
     if method == "GET" {
         ensure!(length.unwrap_or(0) == 0, "GET body");
+        let view = state.view.read().await;
         return match path {
             "/v1/status" => {
                 let relay = state.endpoint.home_relay_status().get().iter()
                     .find(|item| item.is_connected()).map(|item| item.url().clone());
-                response(&mut stream, "200 OK", json!({"node_id":state.endpoint.id(),"roster":state.roster,"relay":relay})).await
+                response(&mut stream, "200 OK", json!({"node_id":state.endpoint.id(),"roster":view.roster,"relay":relay})).await
             },
-            "/v1/peers" => response(&mut stream, "200 OK", json!({"peers":state.peers.keys().filter(|id| **id != state.endpoint.id()).collect::<Vec<_>>()})).await,
+            "/v1/peers" => response(&mut stream, "200 OK", json!({"peers":view.peers.keys().filter(|id| **id != state.endpoint.id()).collect::<Vec<_>>()})).await,
             _ => response(&mut stream, "404 Not Found", json!({"error":"unknown_operation"})).await,
         };
     }
     ensure!(
-        method == "POST" && path == "/v1/send",
+        method == "POST" && (path == "/v1/send" || path == "/v1/roster/reload"),
         "unsupported operation"
     );
     let length = length.context("length required")?;
@@ -283,6 +291,58 @@ async fn handle(mut stream: UnixStream, owner: u32, state: Arc<State>) -> Result
     );
     let mut body = vec![0; length];
     stream.read_exact(&mut body).await?;
+    if path == "/v1/roster/reload" {
+        if serde_json::from_slice::<Value>(&body).ok() != Some(json!({})) {
+            return response(
+                &mut stream,
+                "400 Bad Request",
+                json!({"error":"invalid_request"}),
+            )
+            .await;
+        }
+        let mut view = state.view.write().await;
+        let updated = (|| -> Result<View> {
+            let candidate = SignedRoster::read(&state.roster_file)?;
+            let next = candidate.verify(&state.cache.key)?;
+            ensure!(next.domain_id == view.roster.domain_id, "domain changed");
+            ensure!(
+                (next.version, next.issued_at_hlc)
+                    > (view.roster.version, view.roster.issued_at_hlc),
+                "roster is not newer"
+            );
+            ensure!(
+                serde_json::to_value(&next.relays)? == serde_json::to_value(&view.roster.relays)?,
+                "relay changes require restart"
+            );
+            let peers = peer_map(&next, state.endpoint.id())?;
+            let (persisted, accepted) = state.cache.accept(&candidate)?;
+            ensure!(
+                accepted
+                    && (persisted.version, persisted.issued_at_hlc)
+                        == (next.version, next.issued_at_hlc),
+                "roster cache superseded"
+            );
+            Ok(View {
+                peers,
+                roster: persisted,
+            })
+        })();
+        return match updated {
+            Ok(next) => {
+                let version = next.roster.version;
+                *view = next;
+                response(&mut stream, "200 OK", json!({"roster_version":version})).await
+            }
+            Err(_) => {
+                response(
+                    &mut stream,
+                    "409 Conflict",
+                    json!({"error":"roster_rejected"}),
+                )
+                .await
+            }
+        };
+    }
     let input: SendRequest = match serde_json::from_slice(&body) {
         Ok(input) => input,
         Err(_) => {
@@ -294,15 +354,16 @@ async fn handle(mut stream: UnixStream, owner: u32, state: Arc<State>) -> Result
             .await
         }
     };
-    if !state.peers.contains_key(&input.peer) {
+    let view = state.view.read().await;
+    let Some(address) = view.peers.get(&input.peer).cloned() else {
         return response(
             &mut stream,
             "403 Forbidden",
             json!({"error":"peer_not_trusted"}),
         )
         .await;
-    }
-    match send(&state, input).await {
+    };
+    match send(&state, address, input).await {
         Ok(body) => response(&mut stream, "200 OK", body).await,
         Err(_) => {
             response(

@@ -4,7 +4,7 @@ use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -24,7 +24,6 @@ pub struct Request {
 
 pub struct Services {
     paths: BTreeMap<String, PathBuf>,
-    peers: BTreeSet<EndpointId>,
     receipts: Mutex<VecDeque<Receipt>>,
 }
 
@@ -38,16 +37,14 @@ struct Receipt {
 }
 
 impl Services {
-    pub(crate) fn new(paths: BTreeMap<String, PathBuf>, peers: BTreeSet<EndpointId>) -> Self {
+    pub(crate) fn new(paths: BTreeMap<String, PathBuf>) -> Self {
         Self {
             paths,
-            peers,
             receipts: Default::default(),
         }
     }
 
     pub(crate) async fn call(&self, sender: EndpointId, bytes: &[u8]) -> Result<Vec<u8>> {
-        ensure!(self.peers.contains(&sender), "unlisted RPC caller");
         let request: Request = serde_json::from_slice(bytes)?;
         ensure!(
             !request.task_id.is_empty() && request.task_id.len() <= 256,
