@@ -32,6 +32,18 @@ The fixture uses disposable keys, loopback addresses and local echo sockets;
 it does not touch installed services. A passing fixture demonstrates only its
 assertions, not the unverified features listed below.
 
+A separate local relay-only fixture requires an existing iroh-relay 1.5.0
+binary and starts its own disposable relay:
+
+```sh
+MESHD="$PWD/target/debug/meshd" MESH_ROSTER="$PWD/target/debug/mesh-roster" \
+  IROH_RELAY=/path/to/iroh-relay node tests/meshd-relay-only.mjs
+```
+
+It checks the named request via that relay, authenticated sender, duplicate
+coalescing and request-key collision. It does not prove discovery without
+relay hints, relay failover, public internet traversal or production behavior.
+
 Roster updates require restarting the daemon; immediate revocation, key
 rotation, discovery without direct hints, relay failover, non-Linux platforms,
 and production deployment are not yet verified here. Do not rely on any of

@@ -5,6 +5,7 @@ mod named_service;
 use anyhow::{bail, ensure, Context, Result};
 use iroh::{
     endpoint::presets, Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey,
+    Watcher,
 };
 use mesh_core::roster::{public_key, Cache, SignedRoster};
 use serde::Deserialize;
@@ -262,7 +263,11 @@ async fn handle(mut stream: UnixStream, owner: u32, state: Arc<State>) -> Result
     if method == "GET" {
         ensure!(length.unwrap_or(0) == 0, "GET body");
         return match path {
-            "/v1/status" => response(&mut stream, "200 OK", json!({"node_id":state.endpoint.id(),"roster":state.roster})).await,
+            "/v1/status" => {
+                let relay = state.endpoint.home_relay_status().get().iter()
+                    .find(|item| item.is_connected()).map(|item| item.url().clone());
+                response(&mut stream, "200 OK", json!({"node_id":state.endpoint.id(),"roster":state.roster,"relay":relay})).await
+            },
             "/v1/peers" => response(&mut stream, "200 OK", json!({"peers":state.peers.keys().filter(|id| **id != state.endpoint.id()).collect::<Vec<_>>()})).await,
             _ => response(&mut stream, "404 Not Found", json!({"error":"unknown_operation"})).await,
         };
